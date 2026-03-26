@@ -1,7 +1,6 @@
 package com.thewalkersoft.routebuddy.ui.component
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -9,13 +8,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import com.thewalkersoft.routebuddy.domain.model.Point
 import org.maplibre.android.MapLibre
+import org.maplibre.android.WellKnownTileServer
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.MapLibreMap
-import org.maplibre.android.plugins.annotation.SymbolManager
-import org.maplibre.android.plugins.annotation.SymbolOptions
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.sources.GeoJsonSource
@@ -39,10 +37,9 @@ fun MapSection(
 ) {
     val context = LocalContext.current
 
-    // Initialize MapLibre once
-    DisposableEffect(Unit) {
-        MapLibre.getInstance(context)
-        onDispose { }
+    // Initialize MapLibre once (must happen before MapView is created)
+    remember {
+        MapLibre.getInstance(context, "", WellKnownTileServer.MapLibre)
     }
 
     val mapView = remember {
@@ -103,8 +100,8 @@ private fun updateMapContent(map: MapLibreMap, stops: List<Point>) {
 
         val lineLayer = LineLayer("route-line-layer", "route-line-source").apply {
             setProperties(
-                PropertyFactory.lineColor("#FF6200EE"),
-                PropertyFactory.lineWidth(4f)
+                PropertyFactory.lineColor("#FF00BFA5"),
+                PropertyFactory.lineWidth(5f)
             )
         }
         style.addLayer(lineLayer)

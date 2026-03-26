@@ -84,6 +84,9 @@ fun AddressSearchBar(
         },
         expanded = expanded && (results.isNotEmpty() || isSearching),
         onExpandedChange = { expanded = it },
+        colors = SearchBarDefaults.colors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant
+        ),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
