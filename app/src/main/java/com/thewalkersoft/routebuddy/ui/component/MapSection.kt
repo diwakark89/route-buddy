@@ -2,42 +2,72 @@ package com.thewalkersoft.routebuddy.ui.component
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import com.thewalkersoft.routebuddy.domain.model.Point
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.maplibre.android.MapLibre
 import org.maplibre.android.WellKnownTileServer
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
-import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
+import org.maplibre.geojson.Point as GeoPoint
 
-/**
- * MapLibre GL map composable (#18).
- *
- * Re-renders markers and polyline when [stops] change.
- * Auto-zooms to fit all markers.
- *
- * Note: Requires a valid style URL. Using the free MapLibre demo tiles for now.
- * Replace STYLE_URL with a MapTiler or self-hosted vector tile endpoint for production.
- */
+private const val ROUTE_LINE_SOURCE_ID = "route-line-source"
+private const val ROUTE_LINE_LAYER_ID = "route-line-layer"
+
+private const val STOP_SOURCE_START_ID = "stop-source-start"
+private const val STOP_SOURCE_MIDDLE_ID = "stop-source-middle"
+private const val STOP_SOURCE_DEST_ID = "stop-source-dest"
+
+private const val STOP_BADGE_START_LAYER_ID = "stop-badge-start-layer"
+private const val STOP_BADGE_MIDDLE_LAYER_ID = "stop-badge-middle-layer"
+private const val STOP_BADGE_DEST_LAYER_ID = "stop-badge-destination-layer"
+
+private const val STOP_LETTER_START_LAYER_ID = "stop-letter-start-layer"
+private const val STOP_LETTER_MIDDLE_LAYER_ID = "stop-letter-middle-layer"
+private const val STOP_LETTER_DEST_LAYER_ID = "stop-letter-dest-layer"
+
+private const val POPUP_SOURCE_ID = "stop-popup-source"
+private const val POPUP_LAYER_ID = "stop-popup-layer"
+
+private const val PROP_SEQUENCE_LETTER = "sequenceLetter"
+private const val PROP_POPUP_TEXT = "popupText"
+
+private const val START_ACCENT_COLOR = "#1565C0"
+private const val MIDDLE_NEUTRAL_COLOR = "#263238"
+private const val DESTINATION_ACCENT_COLOR = "#D50000"
+private const val MISS_TAP_CLEAR_MS = 2000L
+
 @Composable
 fun MapSection(
     stops: List<Point>,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var isPopupVisible by remember { mutableStateOf(false) }
+    var popupAutoClearJob: Job? = remember { null }
 
-    // Initialize MapLibre once (must happen before MapView is created)
     remember {
         MapLibre.getInstance(context, "", WellKnownTileServer.MapLibre)
     }
@@ -45,14 +75,36 @@ fun MapSection(
     val mapView = remember {
         MapView(context).apply {
             getMapAsync { map ->
-                map.setStyle("https://demotiles.maplibre.org/style.json")
+                val styleUrl = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json"
+                map.setStyle(styleUrl)
+
+                map.addOnMapClickListener { tapLatLng ->
+                    val tappedFeature = queryTappedStopFeature(map, tapLatLng)
+                    if (tappedFeature != null) {
+                        popupAutoClearJob?.cancel()
+                        popupAutoClearJob = null
+                        showLetterPopup(map, tappedFeature)
+                        isPopupVisible = true
+                    } else if (isPopupVisible && popupAutoClearJob == null) {
+                        popupAutoClearJob = coroutineScope.launch {
+                            delay(MISS_TAP_CLEAR_MS)
+                            hideLetterPopup(map)
+                            isPopupVisible = false
+                            popupAutoClearJob = null
+                        }
+                    }
+                    true
+                }
             }
         }
     }
 
-    // Update markers + polyline whenever stops change
     LaunchedEffect(stops) {
         mapView.getMapAsync { map ->
+            popupAutoClearJob?.cancel()
+            popupAutoClearJob = null
+            hideLetterPopup(map)
+            isPopupVisible = false
             updateMapContent(map, stops)
         }
     }
@@ -60,66 +112,221 @@ fun MapSection(
     AndroidView(
         factory = { mapView },
         modifier = modifier,
-        onRelease = { it.onDestroy() }
+        onRelease = {
+            popupAutoClearJob?.cancel()
+            it.onDestroy()
+        }
     )
 }
 
-/**
- * Clears previous annotations and redraws markers + polyline for current stops.
- */
 private fun updateMapContent(map: MapLibreMap, stops: List<Point>) {
     val style = map.style ?: return
 
-    // ── Remove previous route line ────────────────────────────────────
-    style.removeLayer("route-line-layer")
-    style.removeSource("route-line-source")
+    style.removeLayer(ROUTE_LINE_LAYER_ID)
+    style.removeSource(ROUTE_LINE_SOURCE_ID)
 
-    // ── Remove previous markers ───────────────────────────────────────
-    // MapLibre annotations API: clear all
-    map.markers.forEach { map.removeMarker(it) }
+    val (startFeatures, middleFeatures, destFeatures) = buildStatusSeparatedFeatures(stops)
+    upsertSource(style, STOP_SOURCE_START_ID, startFeatures)
+    upsertSource(style, STOP_SOURCE_MIDDLE_ID, middleFeatures)
+    upsertSource(style, STOP_SOURCE_DEST_ID, destFeatures)
 
-    if (stops.isEmpty()) return
-
-    // ── Add markers ───────────────────────────────────────────────────
-    stops.forEachIndexed { index, point ->
-        val markerOptions = org.maplibre.android.annotations.MarkerOptions()
-            .position(LatLng(point.lat, point.lng))
-            .title("${index + 1}. ${point.label}")
-        map.addMarker(markerOptions)
-    }
-
-    // ── Draw polyline ─────────────────────────────────────────────────
     if (stops.size >= 2) {
-        val lineCoords = stops.map { org.maplibre.geojson.Point.fromLngLat(it.lng, it.lat) }
+        val lineCoords = stops.map { GeoPoint.fromLngLat(it.lng, it.lat) }
         val lineString = LineString.fromLngLats(lineCoords)
-        val geoJsonSource = GeoJsonSource(
-            "route-line-source",
-            FeatureCollection.fromFeature(Feature.fromGeometry(lineString))
+        upsertSource(
+            style,
+            ROUTE_LINE_SOURCE_ID,
+            listOf(Feature.fromGeometry(lineString))
         )
-        style.addSource(geoJsonSource)
 
-        val lineLayer = LineLayer("route-line-layer", "route-line-source").apply {
+        val lineLayer = LineLayer(ROUTE_LINE_LAYER_ID, ROUTE_LINE_SOURCE_ID).apply {
             setProperties(
-                PropertyFactory.lineColor("#FF00BFA5"),
+                PropertyFactory.lineColor("#00BFA5"),
                 PropertyFactory.lineWidth(5f)
             )
         }
         style.addLayer(lineLayer)
     }
 
-    // ── Auto-zoom to fit all markers ──────────────────────────────────
+    ensureStopLayers(style)
+    ensurePopupLayer(style)
+
+    if (stops.isEmpty()) {
+        hideLetterPopup(map)
+        return
+    }
+
     if (stops.size == 1) {
         map.animateCamera(
-            CameraUpdateFactory.newLatLngZoom(
-                LatLng(stops[0].lat, stops[0].lng), 14.0
-            )
+            CameraUpdateFactory.newLatLngZoom(LatLng(stops[0].lat, stops[0].lng), 14.0)
         )
     } else {
         val boundsBuilder = LatLngBounds.Builder()
         stops.forEach { boundsBuilder.include(LatLng(it.lat, it.lng)) }
-        map.animateCamera(
-            CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 80)
-        )
+        map.animateCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 80))
     }
 }
 
+private fun upsertSource(
+    style: org.maplibre.android.maps.Style,
+    sourceId: String,
+    features: List<Feature>
+) {
+    val featureCollection = FeatureCollection.fromFeatures(features)
+    val source = style.getSourceAs<GeoJsonSource>(sourceId)
+    if (source == null) {
+        style.addSource(GeoJsonSource(sourceId, featureCollection))
+    } else {
+        source.setGeoJson(featureCollection)
+    }
+}
+
+private fun ensureStopLayers(style: org.maplibre.android.maps.Style) {
+    if (style.getLayer(STOP_BADGE_START_LAYER_ID) == null) {
+        val startLayer = CircleLayer(STOP_BADGE_START_LAYER_ID, STOP_SOURCE_START_ID).apply {
+            setProperties(
+                PropertyFactory.circleColor(START_ACCENT_COLOR),
+                PropertyFactory.circleRadius(18f),
+                PropertyFactory.circleStrokeWidth(3f),
+                PropertyFactory.circleStrokeColor("#FFFFFF")
+            )
+        }
+        if (style.getLayer(ROUTE_LINE_LAYER_ID) != null) {
+            style.addLayerAbove(startLayer, ROUTE_LINE_LAYER_ID)
+        } else {
+            style.addLayer(startLayer)
+        }
+    }
+
+    if (style.getLayer(STOP_BADGE_MIDDLE_LAYER_ID) == null) {
+        val middleLayer = CircleLayer(STOP_BADGE_MIDDLE_LAYER_ID, STOP_SOURCE_MIDDLE_ID).apply {
+            setProperties(
+                PropertyFactory.circleColor(MIDDLE_NEUTRAL_COLOR),
+                PropertyFactory.circleRadius(18f),
+                PropertyFactory.circleStrokeWidth(3f),
+                PropertyFactory.circleStrokeColor("#FFFFFF")
+            )
+        }
+        style.addLayerAbove(middleLayer, STOP_BADGE_START_LAYER_ID)
+    }
+
+    if (style.getLayer(STOP_BADGE_DEST_LAYER_ID) == null) {
+        val destLayer = CircleLayer(STOP_BADGE_DEST_LAYER_ID, STOP_SOURCE_DEST_ID).apply {
+            setProperties(
+                PropertyFactory.circleColor(DESTINATION_ACCENT_COLOR),
+                PropertyFactory.circleRadius(18f),
+                PropertyFactory.circleStrokeWidth(3f),
+                PropertyFactory.circleStrokeColor("#FFFFFF")
+            )
+        }
+        style.addLayerAbove(destLayer, STOP_BADGE_MIDDLE_LAYER_ID)
+    }
+
+    ensureLetterLayer(style, STOP_LETTER_START_LAYER_ID, STOP_SOURCE_START_ID, STOP_BADGE_DEST_LAYER_ID)
+    ensureLetterLayer(style, STOP_LETTER_MIDDLE_LAYER_ID, STOP_SOURCE_MIDDLE_ID, STOP_LETTER_START_LAYER_ID)
+    ensureLetterLayer(style, STOP_LETTER_DEST_LAYER_ID, STOP_SOURCE_DEST_ID, STOP_LETTER_MIDDLE_LAYER_ID)
+}
+
+private fun ensureLetterLayer(
+    style: org.maplibre.android.maps.Style,
+    layerId: String,
+    sourceId: String,
+    aboveLayerId: String
+) {
+    if (style.getLayer(layerId) != null) return
+
+    val layer = SymbolLayer(layerId, sourceId).apply {
+        setProperties(
+            PropertyFactory.textField("{$PROP_SEQUENCE_LETTER}"),
+            PropertyFactory.textColor("#FFFFFF"),
+            PropertyFactory.textSize(18f),
+            PropertyFactory.textHaloColor("#000000"),
+            PropertyFactory.textHaloWidth(1.5f),
+            PropertyFactory.textAllowOverlap(true),
+            PropertyFactory.textIgnorePlacement(true)
+        )
+    }
+    style.addLayerAbove(layer, aboveLayerId)
+}
+
+private fun ensurePopupLayer(style: org.maplibre.android.maps.Style) {
+    if (style.getSource(POPUP_SOURCE_ID) == null) {
+        style.addSource(GeoJsonSource(POPUP_SOURCE_ID, FeatureCollection.fromFeatures(emptyArray())))
+    }
+
+    if (style.getLayer(POPUP_LAYER_ID) == null) {
+        val popupLayer = SymbolLayer(POPUP_LAYER_ID, POPUP_SOURCE_ID).apply {
+            setProperties(
+                PropertyFactory.textField("{$PROP_POPUP_TEXT}"),
+                PropertyFactory.textColor("#FFFFFF"),
+                PropertyFactory.textSize(15f),
+                PropertyFactory.textHaloColor("#000000"),
+                PropertyFactory.textHaloWidth(2f),
+                PropertyFactory.textOffset(arrayOf(0f, -2.2f)),
+                PropertyFactory.textAllowOverlap(true),
+                PropertyFactory.textIgnorePlacement(true),
+                PropertyFactory.visibility(Property.NONE)
+            )
+        }
+        style.addLayerAbove(popupLayer, STOP_LETTER_DEST_LAYER_ID)
+    }
+}
+
+private fun buildStatusSeparatedFeatures(stops: List<Point>): Triple<List<Feature>, List<Feature>, List<Feature>> {
+    val startFeatures = mutableListOf<Feature>()
+    val middleFeatures = mutableListOf<Feature>()
+    val destFeatures = mutableListOf<Feature>()
+
+    stops.forEachIndexed { index, stop ->
+        val feature = Feature.fromGeometry(GeoPoint.fromLngLat(stop.lng, stop.lat)).apply {
+            addStringProperty(PROP_SEQUENCE_LETTER, toSequenceLetter(index))
+        }
+        when {
+            index == 0 -> startFeatures.add(feature)
+            stops.size >= 2 && index == stops.size - 1 -> destFeatures.add(feature)
+            else -> middleFeatures.add(feature)
+        }
+    }
+
+    return Triple(startFeatures, middleFeatures, destFeatures)
+}
+
+private fun queryTappedStopFeature(map: MapLibreMap, tapLatLng: LatLng): Feature? {
+    val point = map.projection.toScreenLocation(tapLatLng)
+    return map.queryRenderedFeatures(
+        point,
+        STOP_LETTER_DEST_LAYER_ID,
+        STOP_LETTER_MIDDLE_LAYER_ID,
+        STOP_LETTER_START_LAYER_ID,
+        STOP_BADGE_DEST_LAYER_ID,
+        STOP_BADGE_MIDDLE_LAYER_ID,
+        STOP_BADGE_START_LAYER_ID
+    ).firstOrNull()
+}
+
+private fun showLetterPopup(map: MapLibreMap, feature: Feature) {
+    val style = map.style ?: return
+    val popupSource = style.getSourceAs<GeoJsonSource>(POPUP_SOURCE_ID) ?: return
+    val geometry = feature.geometry() as? GeoPoint ?: return
+    val letter = feature.getStringProperty(PROP_SEQUENCE_LETTER)
+
+    val popupFeature = Feature.fromGeometry(GeoPoint.fromLngLat(geometry.longitude(), geometry.latitude())).apply {
+        addStringProperty(PROP_POPUP_TEXT, letter)
+    }
+
+    popupSource.setGeoJson(FeatureCollection.fromFeature(popupFeature))
+    style.getLayerAs<SymbolLayer>(POPUP_LAYER_ID)?.setProperties(PropertyFactory.visibility(Property.VISIBLE))
+}
+
+private fun hideLetterPopup(map: MapLibreMap) {
+    val style = map.style ?: return
+    style.getSourceAs<GeoJsonSource>(POPUP_SOURCE_ID)?.setGeoJson(
+        FeatureCollection.fromFeatures(emptyArray())
+    )
+    style.getLayerAs<SymbolLayer>(POPUP_LAYER_ID)?.setProperties(PropertyFactory.visibility(Property.NONE))
+}
+
+private fun toSequenceLetter(index: Int): String {
+    val clamped = index.coerceIn(0, 25)
+    return ('A'.code + clamped).toChar().toString()
+}

@@ -31,6 +31,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.thewalkersoft.routebuddy.domain.model.Point
 
+private fun toSequenceLetter(index: Int): String {
+    val clamped = index.coerceIn(0, 25)
+    return ('A'.code + clamped).toChar().toString()
+}
+
 /**
  * A single stop row in the bottom sheet stop list (#19 sub-task).
  *
@@ -51,7 +56,7 @@ fun StopListItem(
         ListItem(
             headlineContent = {
                 Text(
-                    text = point.label.ifBlank { "Stop ${index + 1}" },
+                    text = point.label.ifBlank { "Stop ${toSequenceLetter(index)}" },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyLarge
@@ -85,7 +90,7 @@ fun StopListItem(
                             modifier = Modifier.fillMaxSize()
                         ) {
                             Text(
-                                text = "${index + 1}",
+                                text = toSequenceLetter(index),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
