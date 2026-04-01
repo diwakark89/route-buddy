@@ -52,6 +52,8 @@ private const val POPUP_LAYER_ID = "stop-popup-layer"
 
 private const val PROP_SEQUENCE_LETTER = "sequenceLetter"
 private const val PROP_POPUP_TEXT = "popupText"
+/** Full address label shown in the tap popup (TASK-036). */
+private const val PROP_ADDRESS_LABEL = "addressLabel"
 
 private const val START_ACCENT_COLOR = "#1565C0"
 private const val MIDDLE_NEUTRAL_COLOR = "#263238"
@@ -81,11 +83,19 @@ fun MapSection(
                 map.addOnMapClickListener { tapLatLng ->
                     val tappedFeature = queryTappedStopFeature(map, tapLatLng)
                     if (tappedFeature != null) {
+                        // TASK-038: always cancel existing timer and start a fresh 2s one
                         popupAutoClearJob?.cancel()
-                        popupAutoClearJob = null
                         showLetterPopup(map, tappedFeature)
                         isPopupVisible = true
-                    } else if (isPopupVisible && popupAutoClearJob == null) {
+                        popupAutoClearJob = coroutineScope.launch {
+                            delay(MISS_TAP_CLEAR_MS)
+                            hideLetterPopup(map)
+                            isPopupVisible = false
+                            popupAutoClearJob = null
+                        }
+                    } else if (isPopupVisible) {
+                        // TASK-039: removed isPopupVisible && popupAutoClearJob == null guard
+                        popupAutoClearJob?.cancel()
                         popupAutoClearJob = coroutineScope.launch {
                             delay(MISS_TAP_CLEAR_MS)
                             hideLetterPopup(map)
@@ -280,6 +290,8 @@ private fun buildStatusSeparatedFeatures(stops: List<Point>): Triple<List<Featur
     stops.forEachIndexed { index, stop ->
         val feature = Feature.fromGeometry(GeoPoint.fromLngLat(stop.lng, stop.lat)).apply {
             addStringProperty(PROP_SEQUENCE_LETTER, toSequenceLetter(index))
+            // TASK-035: store full address for popup display
+            addStringProperty(PROP_ADDRESS_LABEL, stop.label)
         }
         when {
             index == 0 -> startFeatures.add(feature)
@@ -309,9 +321,11 @@ private fun showLetterPopup(map: MapLibreMap, feature: Feature) {
     val popupSource = style.getSourceAs<GeoJsonSource>(POPUP_SOURCE_ID) ?: return
     val geometry = feature.geometry() as? GeoPoint ?: return
     val letter = feature.getStringProperty(PROP_SEQUENCE_LETTER)
+    // TASK-037: use full address label; fall back to letter if blank
+    val addressLabel = feature.getStringProperty(PROP_ADDRESS_LABEL)?.takeIf { it.isNotBlank() } ?: letter
 
     val popupFeature = Feature.fromGeometry(GeoPoint.fromLngLat(geometry.longitude(), geometry.latitude())).apply {
-        addStringProperty(PROP_POPUP_TEXT, letter)
+        addStringProperty(PROP_POPUP_TEXT, addressLabel)
     }
 
     popupSource.setGeoJson(FeatureCollection.fromFeature(popupFeature))

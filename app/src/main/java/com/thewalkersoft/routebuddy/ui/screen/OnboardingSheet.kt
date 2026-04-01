@@ -41,7 +41,8 @@ private data class OnboardingPage(
 private val onboardingPages = listOf(
     OnboardingPage(
         headline = "Master Your Errands",
-        body = "Add up to 10 stops and let RouteBuddy find the smartest order to visit them all.",
+        // TASK-040: introduce Set Start and GPS fallback on page 1
+        body = "Tap 'Set Start' to choose where your trip begins — or let RouteBuddy use your current location automatically.",
         emoji = "🗺️"
     ),
     OnboardingPage(
@@ -51,7 +52,8 @@ private val onboardingPages = listOf(
     ),
     OnboardingPage(
         headline = "Ready, Set, Go!",
-        body = "Launch turn-by-turn navigation in Google Maps or Waze with a single tap.",
+        // TASK-041: mention start point in the final navigation step
+        body = "From your start point, launch turn-by-turn navigation in Google Maps or Waze with a single tap.",
         emoji = "🚗"
     )
 )

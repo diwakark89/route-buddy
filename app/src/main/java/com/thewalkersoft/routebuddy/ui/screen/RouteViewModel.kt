@@ -1,9 +1,15 @@
 package com.thewalkersoft.routebuddy.ui.screen
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.thewalkersoft.routebuddy.data.repository.GeocodingRepository
 import com.thewalkersoft.routebuddy.data.repository.StopRepository
+import com.thewalkersoft.routebuddy.data.repository.UserPreferencesRepository
 import com.thewalkersoft.routebuddy.domain.mapper.toPoints
 import com.thewalkersoft.routebuddy.domain.mapper.toStopEntities
 import com.thewalkersoft.routebuddy.domain.model.Point
@@ -11,9 +17,13 @@ import com.thewalkersoft.routebuddy.domain.model.RouteUiState
 import com.thewalkersoft.routebuddy.domain.model.RouteUiState.Companion.AVG_DRIVING_SPEED_KMH
 import com.thewalkersoft.routebuddy.domain.model.RouteUiState.Companion.MAX_STOPS
 import com.thewalkersoft.routebuddy.domain.service.IRouteOptimizer
+import com.thewalkersoft.routebuddy.ui.UiCopy
 import com.thewalkersoft.routebuddy.ui.event.UiEvent
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -30,7 +40,7 @@ import kotlin.math.roundToInt
  * ViewModel for the main route screen.
  *
  * Single Responsibility: orchestrates UI state for the route screen.
- * Dependency Inversion: depends on [StopRepository] and [IRouteOptimizer] abstractions.
+ * Dependency Inversion: depends on repository and service abstractions.
  *
  * Covers: #10 (MVVM ViewModel), #12 (10-stop limit), #13 (auto-save), #16 (background thread).
  */
@@ -38,7 +48,9 @@ import kotlin.math.roundToInt
 class RouteViewModel @Inject constructor(
     private val stopRepository: StopRepository,
     private val geocodingRepository: GeocodingRepository,
-    private val routeOptimizer: IRouteOptimizer
+    private val routeOptimizer: IRouteOptimizer,
+    private val userPreferencesRepository: UserPreferencesRepository,
+    @ApplicationContext private val appContext: Context
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(RouteUiState())
@@ -46,6 +58,10 @@ class RouteViewModel @Inject constructor(
 
     private val _events = MutableSharedFlow<UiEvent>()
     val events: SharedFlow<UiEvent> = _events.asSharedFlow()
+
+    // Undo state for last-stop delete (TASK-015)
+    private var undoJob: Job? = null
+    private var undoStop: Point? = null
 
     init {
         loadStops()
@@ -92,12 +108,52 @@ class RouteViewModel @Inject constructor(
     }
 
     /**
-     * Remove a stop from the route.
+     * Remove a stop; if it is the last stop show an Undo snackbar (TASK-015).
      */
     fun removeStop(point: Point) {
         viewModelScope.launch {
-            val updatedStops = _uiState.value.stops.filter { it.id != point.id }
-            persistStops(updatedStops)
+            val currentStops = _uiState.value.stops
+            val updatedStops = currentStops.filter { it.id != point.id }
+
+            if (updatedStops.isEmpty() && currentStops.isNotEmpty()) {
+                // Last stop — defer clear with undo window
+                undoStop = point
+                undoJob?.cancel()
+                _events.emit(
+                    UiEvent.ShowSnackbarWithAction(
+                        message = "Last stop removed.",
+                        actionLabel = UiCopy.UNDO_LABEL,
+                        onAction = {
+                            undoJob?.cancel()
+                            viewModelScope.launch {
+                                undoStop?.let { stop ->
+                                    persistStops(listOf(stop))
+                                    undoStop = null
+                                }
+                            }
+                        }
+                    )
+                )
+                undoJob = viewModelScope.launch {
+                    delay(4_000)
+                    persistStops(emptyList()) // triggers origin clear
+                    undoStop = null
+                }
+            } else {
+                persistStops(updatedStops)
+            }
+        }
+    }
+
+    /**
+     * Clear all stops immediately and clear origin — no undo (TASK-014).
+     */
+    fun clearAllStops() {
+        viewModelScope.launch {
+            undoJob?.cancel()
+            undoStop = null
+            persistStops(emptyList())
+            _events.emit(UiEvent.ShowSnackbar(UiCopy.ORIGIN_CLEARED_MSG))
         }
     }
 
@@ -119,13 +175,13 @@ class RouteViewModel @Inject constructor(
 
     /**
      * Run Nearest Neighbor optimization on a background thread (#16).
-     * Uses the first stop as origin if no explicit origin is set.
+     * Uses resolveOrigin() lazily (TASK-012).
      */
     fun optimizeRoute() {
         viewModelScope.launch {
             val state = _uiState.value
-            val origin = state.origin ?: state.stops.firstOrNull() ?: return@launch
-            val stopsToOptimize = if (state.origin != null) state.stops
+            val origin = resolveOrigin() ?: state.stops.firstOrNull() ?: return@launch
+            val stopsToOptimize = if (_uiState.value.origin != null) state.stops
             else state.stops.drop(1)
 
             if (stopsToOptimize.size <= 1) return@launch
@@ -136,7 +192,7 @@ class RouteViewModel @Inject constructor(
                 routeOptimizer.calculateOptimizedRoute(origin, stopsToOptimize)
             }
 
-            val finalStops = if (state.origin != null) optimized
+            val finalStops = if (_uiState.value.origin != null) optimized
             else listOf(origin) + optimized
 
             persistStops(finalStops)
@@ -145,13 +201,65 @@ class RouteViewModel @Inject constructor(
     }
 
     /**
-     * Set the user's current location as route origin.
+     * Set the user's chosen origin point and persist it (TASK-010).
      */
     fun setOrigin(origin: Point) {
-        _uiState.update { it.copy(origin = origin) }
+        viewModelScope.launch {
+            _uiState.update { it.copy(origin = origin) }
+            userPreferencesRepository.saveOrigin(origin)
+        }
     }
 
-    // ── Search state ────────────────────────────────────────────────────
+    /**
+     * Public suspend wrapper for navigation — resolves origin lazily (TASK-030).
+     */
+    suspend fun resolveOriginForNavigation(): Point? = resolveOrigin()
+
+    /**
+     * Request GPS as the origin directly (e.g. from "Use my current location" in picker).
+     */
+    fun requestCurrentLocationAsOrigin() {
+        viewModelScope.launch {
+            val point = getGpsLocation()
+            if (point != null) {
+                setOrigin(point)
+                _uiState.update { it.copy(isStartPickerOpen = false) }
+            }
+        }
+    }
+
+    // ── Start-picker isolated search (TASK-009) ──────────────────────────
+
+    fun updateStartSearchQuery(query: String) {
+        _uiState.update { it.copy(startSearchQuery = query) }
+    }
+
+    fun searchStartAddress(query: String) {
+        if (query.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isStartSearching = true, startSearchQuery = query) }
+            geocodingRepository.searchAddress(query)
+                .onSuccess { points ->
+                    _uiState.update { it.copy(startSearchResults = points, isStartSearching = false) }
+                }
+                .onFailure {
+                    _uiState.update { it.copy(startSearchResults = emptyList(), isStartSearching = false) }
+                    _events.emit(UiEvent.ShowSnackbar(UiCopy.START_LOOKUP_FAILED_MSG))
+                    // TASK-027: auto-attempt GPS after geocoding failure
+                    resolveOrigin()
+                }
+        }
+    }
+
+    fun clearStartSearch() {
+        _uiState.update { it.copy(startSearchQuery = "", startSearchResults = emptyList()) }
+    }
+
+    fun setStartPickerOpen(isOpen: Boolean) {
+        _uiState.update { it.copy(isStartPickerOpen = isOpen) }
+    }
+
+    // ── Stop search state ───────────────────────────────────────────────
 
     fun updateSearchQuery(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
@@ -190,11 +298,66 @@ class RouteViewModel @Inject constructor(
     // ── Private helpers ─────────────────────────────────────────────────
 
     /**
-     * Persist the current stop list to Room and recompute route metrics (#13).
+     * Lazy origin resolver (TASK-011):
+     * 1. In-memory origin → return immediately.
+     * 2. Persisted DataStore origin → restore in-memory + return.
+     * 3. GPS last-known → build Point("Current Location") + return.
+     * 4. Emit appropriate UiCopy snackbar and return null.
+     */
+    private suspend fun resolveOrigin(): Point? {
+        // 1. In-memory
+        _uiState.value.origin?.let { return it }
+
+        // 2. Persisted
+        userPreferencesRepository.getOrigin()?.let { persisted ->
+            _uiState.update { it.copy(origin = persisted) }
+            return persisted
+        }
+
+        // 3. GPS
+        return getGpsLocation()
+    }
+
+    /**
+     * Attempt to get last-known GPS / network location (TASK-024 to TASK-026).
+     */
+    private suspend fun getGpsLocation(): Point? {
+        val hasFine = ContextCompat.checkSelfPermission(
+            appContext, Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(
+            appContext, Manifest.permission.ACCESS_COARSE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (!hasFine && !hasCoarse) {
+            _events.emit(UiEvent.ShowSnackbar(UiCopy.PERMISSION_DENIED_MSG))
+            return null
+        }
+
+        val lm = appContext.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        @Suppress("MissingPermission")
+        val location = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+            ?: lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+
+        return if (location != null) {
+            Point(lat = location.latitude, lng = location.longitude, label = "Current Location")
+        } else {
+            _events.emit(UiEvent.ShowSnackbar(UiCopy.LOCATION_UNAVAILABLE_MSG))
+            null
+        }
+    }
+
+    /**
+     * Persist the current stop list to Room, recompute route metrics (#13).
+     * If stops list becomes empty, immediately clear origin (TASK-013).
      */
     private suspend fun persistStops(stops: List<Point>) {
         stopRepository.deleteAllStops()
         stopRepository.insertStops(stops.toStopEntities())
+        if (stops.isEmpty()) {
+            _uiState.update { it.copy(origin = null) }
+            userPreferencesRepository.clearOrigin()
+        }
     }
 
     private fun computeTotalDistance(origin: Point?, stops: List<Point>): Double {

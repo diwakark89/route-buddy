@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -14,21 +15,33 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.BottomSheetScaffold
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DockedSearchBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetScaffoldState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberStandardBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,6 +74,7 @@ import kotlinx.coroutines.launch
  *   BottomSheetScaffold
  *   ├── sheetContent: RouteSummary (collapsed) + LazyColumn of stops (expanded)
  *   └── content: MapSection + AddressSearchBar overlay + FAB
+ *   Modal start-picker sheet when isStartPickerOpen == true (TASK-020)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -92,7 +106,7 @@ fun MainScreen(
         )
     }
 
-    // ── One-shot UI events → Snackbar (#25) ─────────────────────────
+    // ── One-shot UI events → Snackbar (#25, TASK-017) ───────────────
     LaunchedEffect(Unit) {
         viewModel.events.collect { event ->
             when (event) {
@@ -101,6 +115,17 @@ fun MainScreen(
                     android.widget.Toast.makeText(context, event.message, android.widget.Toast.LENGTH_SHORT).show()
                 }
                 is UiEvent.Navigate -> { /* handled by NavHost if added */ }
+                // TASK-017: action snackbar with undo support
+                is UiEvent.ShowSnackbarWithAction -> {
+                    val result = snackbarHostState.showSnackbar(
+                        message = event.message,
+                        actionLabel = event.actionLabel,
+                        duration = SnackbarDuration.Short
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        event.onAction()
+                    }
+                }
             }
         }
     }
@@ -118,6 +143,9 @@ fun MainScreen(
             )
         )
     }
+
+    // ── Drag-reorder state (TASK-033) ────────────────────────────────
+    var draggedIndex by remember { mutableStateOf<Int?>(null) }
 
     // ── BottomSheetScaffold layout (#19) ────────────────────────────
     val scaffoldState = rememberBottomSheetScaffoldState(
@@ -139,16 +167,18 @@ fun MainScreen(
             )
         },
         sheetContent = {
-            // Collapsed: Route summary + Optimize button (#21)
+            // Collapsed: Route summary + Set Start + Optimize (#21, TASK-023)
             RouteSummary(
                 totalDistanceKm = uiState.totalDistanceKm,
                 estimatedTimeMinutes = uiState.estimatedTimeMinutes,
                 stopCount = uiState.stops.size,
                 isOptimizing = uiState.isOptimizing,
-                onOptimize = { viewModel.optimizeRoute() }
+                onOptimize = { viewModel.optimizeRoute() },
+                onSetStart = { viewModel.setStartPickerOpen(true) },
+                originLabel = uiState.origin?.label
             )
 
-            // Expanded: stop list (#19 sub-tasks)
+            // Expanded: stop list with drag-to-reorder (#19 sub-tasks, TASK-033)
             LazyColumn(
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -160,6 +190,10 @@ fun MainScreen(
                         point = point,
                         index = index,
                         onDelete = { viewModel.removeStop(it) },
+                        onDragStart = { draggedIndex = index },
+                        onDragEnd = { draggedIndex = null },
+                        onMove = { from, to -> viewModel.reorderStops(from, to) },
+                        isDragging = draggedIndex == index,
                         modifier = Modifier.animateItem()
                     )
                 }
@@ -203,7 +237,7 @@ fun MainScreen(
                 ContextualTooltip(stopCount = uiState.stops.size)
             }
 
-            // ── Start Navigation FAB (#20) ──────────────────────────
+            // ── Start Navigation FAB (#20, TASK-030) ────────────────
             AnimatedVisibility(
                 visible = uiState.canNavigate,
                 enter = fadeIn(),
@@ -213,12 +247,119 @@ fun MainScreen(
                     .padding(16.dp)
             ) {
                 ExtendedFloatingActionButton(
-                    onClick = { NavigationHelper.startNavigation(context, uiState.stops) },
+                    onClick = {
+                        scope.launch {
+                            // TASK-030: resolve origin lazily before launching navigation
+                            val origin = viewModel.resolveOriginForNavigation()
+                            NavigationHelper.startNavigation(context, uiState.stops, origin)
+                        }
+                    },
                     icon = { Icon(Icons.Default.Navigation, contentDescription = null) },
                     text = { Text("Start Navigation") },
                     containerColor = MaterialTheme.colorScheme.secondary,
                     contentColor = MaterialTheme.colorScheme.onSecondary
                 )
+            }
+        }
+    }
+
+    // ── Start-picker modal bottom sheet (TASK-020) ───────────────────
+    if (uiState.isStartPickerOpen) {
+        val pickerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var startExpanded by remember { mutableStateOf(false) }
+
+        ModalBottomSheet(
+            onDismissRequest = {
+                viewModel.setStartPickerOpen(false)
+                viewModel.clearStartSearch()
+            },
+            sheetState = pickerSheetState
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    text = "Set Start Point",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+
+                // DockedSearchBar wired to start-search state (TASK-020)
+                DockedSearchBar(
+                    inputField = {
+                        SearchBarDefaults.InputField(
+                            query = uiState.startSearchQuery,
+                            onQueryChange = { q ->
+                                viewModel.updateStartSearchQuery(q)
+                                startExpanded = q.isNotBlank()
+                            },
+                            onSearch = { q ->
+                                viewModel.searchStartAddress(q)
+                                startExpanded = true
+                            },
+                            expanded = startExpanded,
+                            onExpandedChange = { startExpanded = it },
+                            placeholder = { Text("Search start address…") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search") }
+                        )
+                    },
+                    expanded = startExpanded && (uiState.startSearchResults.isNotEmpty() || uiState.isStartSearching),
+                    onExpandedChange = { startExpanded = it },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (uiState.isStartSearching) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            contentAlignment = Alignment.Center
+                        ) { CircularProgressIndicator() }
+                    } else {
+                        LazyColumn {
+                            items(uiState.startSearchResults, key = { "${it.lat},${it.lng}" }) { point ->
+                                ListItem(
+                                    headlineContent = {
+                                        Text(point.label, style = MaterialTheme.typography.bodyMedium)
+                                    },
+                                    modifier = Modifier.clickable {
+                                        // TASK-021: select result → set origin, close picker, clear search
+                                        viewModel.setOrigin(point)
+                                        viewModel.setStartPickerOpen(false)
+                                        viewModel.clearStartSearch()
+                                    }
+                                )
+                                HorizontalDivider()
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // TASK-022: "Use my current location" row
+                ListItem(
+                    headlineContent = {
+                        Text(
+                            "Use my current location",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    leadingContent = {
+                        Icon(
+                            Icons.Default.MyLocation,
+                            contentDescription = "Use current location",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    modifier = Modifier.clickable {
+                        viewModel.requestCurrentLocationAsOrigin()
+                    }
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }

@@ -13,7 +13,12 @@ data class RouteUiState(
     val searchQuery: String = "",
     val searchResults: List<Point> = emptyList(),
     val isSearching: Boolean = false,
-    val origin: Point? = null
+    val origin: Point? = null,
+    // ── Start-picker isolated state (TASK-008) ───────────────────────
+    val startSearchQuery: String = "",
+    val startSearchResults: List<Point> = emptyList(),
+    val isStartSearching: Boolean = false,
+    val isStartPickerOpen: Boolean = false
 ) {
     /** Whether the route has enough stops to navigate. */
     val canNavigate: Boolean get() = stops.size >= 2

@@ -16,5 +16,18 @@ sealed interface UiEvent {
 
     /** Navigate to a specific screen. */
     data class Navigate(val route: String) : UiEvent
+
+    /**
+     * Show a Snackbar with an action button (TASK-016).
+     *
+     * @param message     Body text for the snackbar.
+     * @param actionLabel Text for the action button (e.g. "Undo").
+     * @param onAction    Invoked when the user taps the action.
+     */
+    data class ShowSnackbarWithAction(
+        val message: String,
+        val actionLabel: String,
+        val onAction: () -> Unit
+    ) : UiEvent
 }
 

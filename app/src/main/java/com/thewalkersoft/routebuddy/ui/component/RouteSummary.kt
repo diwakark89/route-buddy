@@ -15,16 +15,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.thewalkersoft.routebuddy.ui.UiCopy
 
 /**
- * Collapsed bottom-sheet content showing route summary and Optimize button (#21).
+ * Collapsed bottom-sheet content showing route summary, Optimize button,
+ * and a compact Set Start trigger (#21, TASK-018, TASK-019).
  *
- * @param totalDistanceKm     Total route distance in km.
+ * @param totalDistanceKm      Total route distance in km.
  * @param estimatedTimeMinutes Estimated driving time in minutes.
- * @param stopCount           Current number of stops.
- * @param isOptimizing        Whether optimization is in progress.
- * @param onOptimize          Called when user taps Optimize.
+ * @param stopCount            Current number of stops.
+ * @param isOptimizing         Whether optimization is in progress.
+ * @param onOptimize           Called when user taps Optimize.
+ * @param onSetStart           Called when user taps Set Start (TASK-018).
+ * @param originLabel          If non-null, shown as "From: <label>" (TASK-019).
  */
 @Composable
 fun RouteSummary(
@@ -33,6 +39,8 @@ fun RouteSummary(
     stopCount: Int,
     isOptimizing: Boolean,
     onOptimize: () -> Unit,
+    onSetStart: () -> Unit = {},
+    originLabel: String? = null,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -46,6 +54,7 @@ fun RouteSummary(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Left: stop count + distance + origin subtitle
             Column {
                 Text(
                     text = "$stopCount stop${if (stopCount != 1) "s" else ""}",
@@ -56,17 +65,45 @@ fun RouteSummary(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                // TASK-019: show origin label when set
+                if (originLabel != null) {
+                    Text(
+                        text = "From: $originLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
 
-            FilledTonalButton(
-                onClick = onOptimize,
-                enabled = stopCount >= 2 && !isOptimizing,
-                colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )
+            // Right: Optimize + Set Start buttons
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(if (isOptimizing) "Optimizing…" else "Optimize")
+                // TASK-018: compact Set Start button
+                FilledTonalButton(
+                    onClick = onSetStart,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    ),
+                    modifier = Modifier.semantics {
+                        contentDescription = UiCopy.SET_START_LABEL
+                    }
+                ) {
+                    Text(UiCopy.SET_START_LABEL)
+                }
+
+                FilledTonalButton(
+                    onClick = onOptimize,
+                    enabled = stopCount >= 2 && !isOptimizing,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                ) {
+                    Text(if (isOptimizing) "Optimizing…" else "Optimize")
+                }
             }
         }
 
@@ -80,4 +117,3 @@ fun RouteSummary(
         }
     }
 }
-

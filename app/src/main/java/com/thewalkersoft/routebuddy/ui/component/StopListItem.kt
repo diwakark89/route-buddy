@@ -5,6 +5,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,10 +26,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.thewalkersoft.routebuddy.domain.model.Point
 
 private fun toSequenceLetter(index: Int): String {
@@ -36,18 +45,34 @@ private fun toSequenceLetter(index: Int): String {
     return ('A'.code + clamped).toChar().toString()
 }
 
+/** Approximate height of a Material3 ListItem used for drag-threshold math. */
+private val ITEM_HEIGHT_DP = 72.dp
+
 /**
  * A single stop row in the bottom sheet stop list (#19 sub-task).
  *
- * Shows: sequence number, location label, drag handle, delete button.
+ * Long-press anywhere on the row enters drag-reorder mode (TASK-031, TASK-032, TASK-034).
+ *
+ * @param onDragStart Called when long-press drag begins.
+ * @param onDragEnd   Called when drag gesture ends or is cancelled.
+ * @param onMove      Called with (from, to) index pair when a swap threshold is crossed.
+ * @param isDragging  Whether this item is currently being dragged (applies elevation).
  */
 @Composable
 fun StopListItem(
     point: Point,
     index: Int,
     onDelete: (Point) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDragStart: () -> Unit = {},
+    onDragEnd: () -> Unit = {},
+    onMove: (from: Int, to: Int) -> Unit = { _, _ -> },
+    isDragging: Boolean = false
 ) {
+    val density = LocalDensity.current
+    val itemHeightPx = with(density) { ITEM_HEIGHT_DP.toPx() }
+    var accumulatedDrag by remember { mutableFloatStateOf(0f) }
+
     AnimatedVisibility(
         visible = true,
         enter = fadeIn() + slideInHorizontally(),
@@ -71,7 +96,7 @@ fun StopListItem(
             },
             leadingContent = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    // Drag handle
+                    // Drag handle (visual indicator)
                     Icon(
                         Icons.Default.DragHandle,
                         contentDescription = "Drag to reorder",
@@ -114,8 +139,34 @@ fun StopListItem(
                     )
                 }
             },
-            modifier = modifier.fillMaxWidth()
+            // TASK-032: long-press drag on entire row; TASK-034: elevation lift
+            modifier = modifier
+                .fillMaxWidth()
+                .zIndex(if (isDragging) 1f else 0f)
+                .shadow(
+                    elevation = if (isDragging) 8.dp else 0.dp,
+                    shape = MaterialTheme.shapes.small
+                )
+                .pointerInput(Unit) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { _ ->
+                            accumulatedDrag = 0f
+                            onDragStart()
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            accumulatedDrag += dragAmount.y
+                            val steps = (accumulatedDrag / itemHeightPx).toInt()
+                            if (steps != 0) {
+                                val targetIndex = (index + steps).coerceAtLeast(0)
+                                onMove(index, targetIndex)
+                                accumulatedDrag -= steps * itemHeightPx
+                            }
+                        },
+                        onDragEnd = { onDragEnd() },
+                        onDragCancel = { onDragEnd() }
+                    )
+                }
         )
     }
 }
-

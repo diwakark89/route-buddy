@@ -12,6 +12,7 @@ import com.thewalkersoft.routebuddy.domain.model.Point
  * Single Responsibility: intent construction and launch only.
  *
  * URI format: https://www.google.com/maps/dir/?api=1
+ *   &origin=lat,lng          (optional — TASK-028, TASK-029)
  *   &destination=lat,lng
  *   &waypoints=lat1,lng1|lat2,lng2|...
  *   &travelmode=driving
@@ -23,18 +24,26 @@ object NavigationHelper {
      *
      * - Last stop becomes the destination.
      * - All preceding stops become waypoints.
+     * - When [origin] is provided it is appended before &destination (TASK-029).
      * - Attempts Google Maps app first; falls back to browser (#31).
      *
      * @param context Android context for starting the intent.
      * @param stops   Ordered list of stops (minimum 2).
+     * @param origin  Optional explicit start point (TASK-028).
      */
-    fun startNavigation(context: Context, stops: List<Point>) {
+    fun startNavigation(context: Context, stops: List<Point>, origin: Point? = null) {
         if (stops.size < 2) return
 
         val destination = stops.last()
         val waypoints = stops.dropLast(1)
 
         val uriBuilder = StringBuilder("https://www.google.com/maps/dir/?api=1")
+
+        // TASK-029: prepend origin before destination when available
+        if (origin != null) {
+            uriBuilder.append("&origin=${origin.lat},${origin.lng}")
+        }
+
         uriBuilder.append("&destination=${destination.lat},${destination.lng}")
 
         if (waypoints.isNotEmpty()) {
@@ -65,4 +74,3 @@ object NavigationHelper {
         }
     }
 }
-
