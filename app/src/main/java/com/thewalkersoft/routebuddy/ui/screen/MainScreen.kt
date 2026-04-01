@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MyLocation
@@ -62,10 +63,13 @@ import com.thewalkersoft.routebuddy.ui.component.AddressSearchBar
 import com.thewalkersoft.routebuddy.ui.component.ContextualTooltip
 import com.thewalkersoft.routebuddy.ui.component.MapSection
 import com.thewalkersoft.routebuddy.ui.component.RouteSummary
+import com.thewalkersoft.routebuddy.ui.component.StartLocationListItem
 import com.thewalkersoft.routebuddy.ui.component.StopListItem
 import com.thewalkersoft.routebuddy.ui.event.UiEvent
 import com.thewalkersoft.routebuddy.util.NavigationHelper
 import kotlinx.coroutines.launch
+import sh.calvin.reorderable.ReorderableItem
+import sh.calvin.reorderable.rememberReorderableLazyListState
 
 /**
  * Main screen composable integrating all UI components (#17–#21, #24, #25, #29).
@@ -144,8 +148,18 @@ fun MainScreen(
         )
     }
 
-    // ── Drag-reorder state (TASK-033) ────────────────────────────────
-    var draggedIndex by remember { mutableStateOf<Int?>(null) }
+    // ── Drag-reorder state — sh.calvin.reorderable (REQ-001, CON-001) ──
+    val lazyListState = rememberLazyListState()
+    val reorderState = rememberReorderableLazyListState(lazyListState) { from, to ->
+        // CON-001: origin row occupies visual index 0 when present; subtract offset
+        // so indices map to uiState.stops (0-based).
+        val offset = if (uiState.origin != null) 1 else 0
+        val fromIdx = (from.index - offset).coerceAtLeast(0)
+        val toIdx = (to.index - offset).coerceAtLeast(0)
+        if (fromIdx in uiState.stops.indices && toIdx in uiState.stops.indices) {
+            viewModel.reorderStops(fromIdx, toIdx)
+        }
+    }
 
     // ── BottomSheetScaffold layout (#19) ────────────────────────────
     val scaffoldState = rememberBottomSheetScaffoldState(
@@ -178,24 +192,35 @@ fun MainScreen(
                 originLabel = uiState.origin?.label
             )
 
-            // Expanded: stop list with drag-to-reorder (#19 sub-tasks, TASK-033)
+            // Expanded: origin row (0) + stop list with drag-to-reorder (REQ-001, REQ-002)
             LazyColumn(
+                state = lazyListState,
                 modifier = Modifier.fillMaxWidth()
             ) {
+                // TASK-051: origin row — index 0, non-draggable, has clear button
+                if (uiState.origin != null) {
+                    item(key = "origin") {
+                        StartLocationListItem(
+                            point = uiState.origin!!,
+                            onClearStart = { viewModel.clearOrigin() }
+                        )
+                    }
+                }
+
+                // TASK-052: stop rows — wrapped in ReorderableItem for spring-physics drag
                 itemsIndexed(
                     items = uiState.stops,
                     key = { _, point -> point.id }
                 ) { index, point ->
-                    StopListItem(
-                        point = point,
-                        index = index,
-                        onDelete = { viewModel.removeStop(it) },
-                        onDragStart = { draggedIndex = index },
-                        onDragEnd = { draggedIndex = null },
-                        onMove = { from, to -> viewModel.reorderStops(from, to) },
-                        isDragging = draggedIndex == index,
-                        modifier = Modifier.animateItem()
-                    )
+                    ReorderableItem(reorderState, key = point.id) { isDragging ->
+                        StopListItem(
+                            point = point,
+                            displayIndex = index + 1,
+                            onDelete = { viewModel.removeStop(it) },
+                            isDragging = isDragging,
+                            modifier = Modifier.longPressDraggableHandle()
+                        )
+                    }
                 }
             }
         }

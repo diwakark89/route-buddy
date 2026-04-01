@@ -100,6 +100,9 @@ dependencies {
     // DataStore
     implementation(libs.androidx.datastore.preferences)
 
+    // Reorderable (drag-to-reorder for Compose LazyList)
+    implementation(libs.reorderable)
+
     // Testing
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

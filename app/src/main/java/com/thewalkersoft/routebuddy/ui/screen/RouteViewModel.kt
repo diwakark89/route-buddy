@@ -201,6 +201,16 @@ class RouteViewModel @Inject constructor(
     }
 
     /**
+     * Clear the chosen origin point from state and DataStore without affecting stops (REQ-002).
+     */
+    fun clearOrigin() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(origin = null) }
+            userPreferencesRepository.clearOrigin()
+        }
+    }
+
+    /**
      * Set the user's chosen origin point and persist it (TASK-010).
      */
     fun setOrigin(origin: Point) {
