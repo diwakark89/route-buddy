@@ -79,7 +79,9 @@ fun MapSection(
         MapView(context).apply {
             getMapAsync { map ->
                 val styleUrl = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json"
-                map.setStyle(styleUrl)
+                map.setStyle(styleUrl) { style ->
+                    updateMapContent(map, stops)
+                }
 
                 map.addOnMapClickListener { tapLatLng ->
                     val tappedFeature = queryTappedStopFeature(map, tapLatLng)
@@ -116,7 +118,15 @@ fun MapSection(
             popupAutoClearJob = null
             hideLetterPopup(map)
             isPopupVisible = false
-            updateMapContent(map, stops)
+            val currentStyle = map.style
+            if (currentStyle == null || !currentStyle.isFullyLoaded) {
+                val styleUrl = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json"
+                map.setStyle(styleUrl) {
+                    updateMapContent(map, stops)
+                }
+            } else {
+                updateMapContent(map, stops)
+            }
         }
     }
 

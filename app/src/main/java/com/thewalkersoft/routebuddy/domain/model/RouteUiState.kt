@@ -18,7 +18,8 @@ data class RouteUiState(
     val startSearchQuery: String = "",
     val startSearchResults: List<Point> = emptyList(),
     val isStartSearching: Boolean = false,
-    val isStartPickerOpen: Boolean = false
+    val isStartPickerOpen: Boolean = false,
+    val isOffline: Boolean = false
 ) {
     /** Whether the route has enough stops to navigate. */
     val canNavigate: Boolean get() = stops.size >= 2

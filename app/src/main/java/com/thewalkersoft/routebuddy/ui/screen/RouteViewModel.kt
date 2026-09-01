@@ -19,6 +19,7 @@ import com.thewalkersoft.routebuddy.domain.model.RouteUiState.Companion.MAX_STOP
 import com.thewalkersoft.routebuddy.domain.service.IRouteOptimizer
 import com.thewalkersoft.routebuddy.ui.UiCopy
 import com.thewalkersoft.routebuddy.ui.event.UiEvent
+import com.thewalkersoft.routebuddy.util.ConnectivityObserver
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -50,7 +51,8 @@ class RouteViewModel @Inject constructor(
     private val geocodingRepository: GeocodingRepository,
     private val routeOptimizer: IRouteOptimizer,
     private val userPreferencesRepository: UserPreferencesRepository,
-    @ApplicationContext private val appContext: Context
+    private val connectivityObserver: ConnectivityObserver,
+    @param:ApplicationContext private val appContext: Context
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(RouteUiState())
@@ -65,6 +67,15 @@ class RouteViewModel @Inject constructor(
 
     init {
         loadStops()
+        observeConnectivity()
+    }
+
+    private fun observeConnectivity() {
+        viewModelScope.launch {
+            connectivityObserver.isOnline.collect { isOnline ->
+                _uiState.update { it.copy(isOffline = !isOnline) }
+            }
+        }
     }
 
     // ── Stop management ─────────────────────────────────────────────────

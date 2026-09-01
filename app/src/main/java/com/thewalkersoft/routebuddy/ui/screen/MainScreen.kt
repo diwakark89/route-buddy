@@ -75,6 +75,7 @@ import com.thewalkersoft.routebuddy.ui.component.ContextualTooltip
 import com.thewalkersoft.routebuddy.ui.component.EmptyStateView
 import com.thewalkersoft.routebuddy.ui.component.MapFloatingControls
 import com.thewalkersoft.routebuddy.ui.component.MapSection
+import com.thewalkersoft.routebuddy.ui.component.OfflineBanner
 import com.thewalkersoft.routebuddy.ui.component.RouteSummary
 import com.thewalkersoft.routebuddy.ui.component.StartLocationListItem
 import com.thewalkersoft.routebuddy.ui.component.StopListItem
@@ -286,7 +287,12 @@ fun MainScreen(
                     onClear = { viewModel.clearSearch() }
                 )
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
+
+                // ── Offline Warning Banner ──────────────────────────
+                OfflineBanner(isOffline = uiState.isOffline)
+
+                Spacer(modifier = Modifier.height(2.dp))
 
                 // ── Contextual tooltip (#24) ────────────────────────
                 ContextualTooltip(stopCount = uiState.stops.size)
