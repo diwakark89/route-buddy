@@ -55,15 +55,16 @@ private const val PROP_POPUP_TEXT = "popupText"
 /** Full address label shown in the tap popup (TASK-036). */
 private const val PROP_ADDRESS_LABEL = "addressLabel"
 
-private const val START_ACCENT_COLOR = "#1565C0"
-private const val MIDDLE_NEUTRAL_COLOR = "#263238"
-private const val DESTINATION_ACCENT_COLOR = "#D50000"
+private const val START_ACCENT_COLOR = "#00C853"
+private const val MIDDLE_NEUTRAL_COLOR = "#2962FF"
+private const val DESTINATION_ACCENT_COLOR = "#FF3D00"
 private const val MISS_TAP_CLEAR_MS = 2000L
 
 @Composable
 fun MapSection(
     stops: List<Point>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    recenterTrigger: Int = 0
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -119,6 +120,22 @@ fun MapSection(
         }
     }
 
+    LaunchedEffect(recenterTrigger) {
+        if (recenterTrigger > 0 && stops.isNotEmpty()) {
+            mapView.getMapAsync { map ->
+                if (stops.size == 1) {
+                    map.animateCamera(
+                        CameraUpdateFactory.newLatLngZoom(LatLng(stops[0].lat, stops[0].lng), 14.0)
+                    )
+                } else {
+                    val boundsBuilder = LatLngBounds.Builder()
+                    stops.forEach { boundsBuilder.include(LatLng(it.lat, it.lng)) }
+                    map.animateCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 100))
+                }
+            }
+        }
+    }
+
     AndroidView(
         factory = { mapView },
         modifier = modifier,
@@ -151,8 +168,10 @@ private fun updateMapContent(map: MapLibreMap, stops: List<Point>) {
 
         val lineLayer = LineLayer(ROUTE_LINE_LAYER_ID, ROUTE_LINE_SOURCE_ID).apply {
             setProperties(
-                PropertyFactory.lineColor("#00BFA5"),
-                PropertyFactory.lineWidth(5f)
+                PropertyFactory.lineColor("#2962FF"),
+                PropertyFactory.lineWidth(6f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
             )
         }
         style.addLayer(lineLayer)
